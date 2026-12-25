@@ -1,115 +1,45 @@
-# Vibhinetra — Backend
+# Vibhinetra backend
 
+The FastAPI service consumes Redpanda events, computes time-window features, runs detectors and stores alerts in PostgreSQL. Redis Pub/Sub delivers updates to WebSocket clients.
 
+[Demo setup](../README.md#run-the-demo) · [API reference](../README.md#api-reference) · [Configuration](app/core/config.py) · [Evaluation methods](../docs/EVALUATION.md)
 
-Backend for the Vibhinetra threat-detection system. This is a real-time, streaming pipeline built with Python, FastAPI, and asynchronous consumers.
+## Trace an event
 
-## Current Status
+1. The [pipeline](app/services/pipeline.py) consumes a message and builds a feature record.
+2. The [router](app/services/detectors/router.py) selects detectors and collects results.
+3. The [alert engine](app/services/alert_engine.py) processes detector output. The [incident engine](app/services/incident_engine.py) groups related activity.
+4. The [alert socket](app/api/websocket/alerts.py) and [telemetry socket](app/api/websocket/telemetry.py) serve dashboard subscribers.
 
-> **ACTIVE INFRASTRUCTURE**
->
-> This backend is fully integrated with Redpanda (ingest), PostgreSQL (persistence), and Redis (hot state & pub/sub).
-> It serves real alerts to the frontend via REST and WebSocket endpoints.
+## Development
 
-## Architecture & Runtime Pipeline
-
-The backend is instantiated within the FastAPI application lifespan. The primary components are:
-
-1. **FastAPI Application**: Serves REST endpoints and WebSocket connections.
-2. **KafkaConsumerService**: Streams `CanonicalEvent` messages from Redpanda.
-3. **FeatureEngine & WindowManager**: Aggregates network flows into sliding/tumbling windows or enriched entities, using `RedisStateService` for distributed hot state.
-4. **DetectorRouter**: Evaluates `FeatureRecords` against active detector models.
-5. **AlertEngine**: Persists detected threats (`Decision.DETECTION`) into PostgreSQL and publishes them to Redis Pub/Sub for live clients.
-
-## Active Detectors
-
-- **DDoS Detector**: Volumetric multi-signal detector incorporating River online ML anomaly scoring. (Active)
-- **Recon Detector**: Port-scan and connection fan-out multi-signal detector. (Active)
-- **DNS/DGA Detector**: ML-based DGA classification using a Scikit-learn Random Forest model. *(Requires external `.joblib` model artifact)*
-- **TLS/C2 Detector**: Inter-arrival time and connection periodicity detector for beaconing. (Active)
-- **Exfiltration Detector**: Transfer asymmetry and byte-rate detector incorporating an XGBoost classifier. *(Requires external `.joblib` model artifact)*
-- **Unknown Detector**: Baseline deviation and Z-Score anomaly detector. (Active)
-
-## Endpoints
-
-| Method | Path | Description | Status |
-|---|---|---|---|
-| GET | `/api/v1/health` | Health check | Active |
-| GET | `/api/v1/alerts` | List historical alerts from DB | Active |
-| GET | `/api/v1/alerts/{alert_id}` | Get single alert from DB | Active |
-| GET | `/api/v1/dashboard/summary` | Global threat/telemetry summary | Active |
-| WS | `/api/v1/ws/alerts` | Live alert WebSocket stream | Active |
-
-## Structure
-
-```text
-backend/
-├── app/
-│   ├── main.py              # FastAPI application & pipeline orchestrator
-│   ├── api/                 # REST & WebSocket endpoints
-│   ├── schemas/             # Pydantic data models (Events, Features, Alerts)
-│   ├── services/
-│   │   ├── stream/          # Kafka/Redpanda consumer logic
-│   │   ├── state/           # Redis state management
-│   │   ├── features/        # Window and enrichment processing
-│   │   ├── detectors/       # Threat detection modules
-│   │   └── alerts/          # Alert persistence and pub/sub
-│   ├── core/                # Configuration and dependencies
-│   └── mock/                # Legacy mock data generators (kept for validation)
-├── tools/                   # Evaluation & Diagnostic Tooling (Level 2)
-├── tests/                   # Unit and integration tests
-├── Dockerfile
-├── requirements.txt
-└── README.md                # This file
-```
-
-## Running with Docker (Recommended)
-
-The backend is configured to run inside a Docker container orchestrated by the root `docker-compose.yml`.
-
-```bash
-cd ..
-docker compose up backend
-```
-
-## Running Locally
-
-If you need to run the backend bare-metal (e.g. for debugging):
+For the full stack, use the [root Compose instructions](../README.md#run-the-demo). For host development, start PostgreSQL, Redis and Redpanda from the root with `docker compose up -d postgres redis redpanda`. Set the backend environment to use host addresses and published ports. The Redpanda host address is `localhost:19092`.
 
 ```bash
 cd backend
 python -m venv .venv
-
-# Windows:
-.\.venv\Scripts\activate
-# macOS/Linux:
 source .venv/bin/activate
-
-pip install -r requirements.txt
-uvicorn app.main:app --reload --port 8000
+# Windows PowerShell alternative
+# .\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements-test.txt
+python -m uvicorn app.main:app --reload --port 8000
 ```
-*(Ensure your `.env` correctly points to your local or Docker infrastructure for Redis, PostgreSQL, and Redpanda).*
 
-## Testing & Evaluation
+[requirements-test.txt](requirements-test.txt) includes the application dependencies. For runtime dependencies alone use [requirements.txt](requirements.txt).
 
-### Automated Tests
-Run standard unit and integration tests using pytest:
+## Tests and evaluation
+
+Run these commands from `backend/` in the activated environment.
+
 ```bash
-pytest tests/ -v
+python -m pytest tests/test_pipeline.py -v
+python -m pytest tests/ -v
 ```
 
-### End-to-End Validation (Level 1)
-To run the deterministic detector boundary evaluations:
+The [pipeline tests](tests/test_pipeline.py) use mocked dependencies. To evaluate against external CIC-IDS2017 CSV files, supply the dataset directory to the [offline evaluator](tools/evaluate_detectors.py).
+
 ```bash
-python tools/evaluate_detectors.py
+python tools/evaluate_detectors.py --dataset-dir /path/to/TrafficLabelling
 ```
 
-### Dataset Evaluation (Level 2)
-Extensive offline evaluation tooling is provided to validate the detectors against the external CIC-IDS2017 dataset.
-
-- `evaluate_detectors.py` (Level 2)
-- `diagnostic_analysis.py`
-- `sensitivity_analysis.py`
-- `cross_validation.py`
-
-See [`docs/EVALUATION.md`](../docs/EVALUATION.md) for the full evaluation methodology, limitations, and baseline results.
+Check `--help` for file overrides. Record the dataset, detector settings and model versions with the results. See [evaluation limitations](../docs/EVALUATION.md) before comparing offline results with a live stream.
